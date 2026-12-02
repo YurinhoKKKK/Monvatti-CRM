@@ -936,7 +936,73 @@ function Cell({col,values,allColumns,responsibles,respByCol,allUsers,onChange,on
 // ─────────────────────────────────────────────────────────────────────────────
 // RICH EDITOR — contentEditable proper (sem execCommand obsoleto)
 // ─────────────────────────────────────────────────────────────────────────────
-function RichEditor({onSubmit,disabled=false,initialHTML="",submitLabel="Publicar",onCancel=null}) {
+// ─────────────────────────────────────────────────────────────────────────────
+// ÁUDIOS NAS ANOTAÇÕES
+// O arquivo fica no bucket privado "anotacoes-audio" e a anotação guarda só a
+// referência, como um marcador no próprio HTML:
+//   <span data-audio="item/arquivo.ogg" data-nome="Nome original.ogg"></span>
+// Assim o áudio acompanha a anotação quando o lead muda de quadro (as anotações
+// são copiadas) e fica no histórico de edições e exclusões.
+// ─────────────────────────────────────────────────────────────────────────────
+const AUDIO_BUCKET="anotacoes-audio";
+const AUDIO_MAX_MB=25;
+const AUDIO_EXT={mp3:"audio/mpeg",m4a:"audio/mp4",mp4:"audio/mp4",aac:"audio/aac",wav:"audio/wav",ogg:"audio/ogg",oga:"audio/ogg",opus:"audio/ogg",webm:"audio/webm",weba:"audio/webm",flac:"audio/flac",amr:"audio/amr","3gp":"audio/3gpp"};
+const AUDIO_MARCA_RE=/<span data-audio="([^"]+)" data-nome="([^"]*)"><\/span>/g;
+const escAttr=v=>String(v??"").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const unescAttr=v=>String(v??"").replace(/&quot;/g,'"').replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
+// Separa o texto da anotação dos áudios anexados
+function separaAudios(html){
+  const audios=[];
+  const texto=String(html||"").replace(AUDIO_MARCA_RE,(_m,path,nome)=>{audios.push({path:unescAttr(path),nome:unescAttr(nome)});return "";});
+  return {texto,audios};
+}
+const marcaAudio=a=>`<span data-audio="${escAttr(a.path)}" data-nome="${escAttr(a.nome)}"></span>`;
+const textoVazio=h=>String(h||"").replace(/<[^>]+>/g,"").replace(/&nbsp;|\u200b/g,"").trim()==="";
+const tamanhoArq=b=>b>=1048576?(b/1048576).toFixed(1).replace(".",",")+" MB":Math.max(1,Math.round(b/1024))+" KB";
+function tipoAudio(file){
+  const ext=(file.name.split(".").pop()||"").toLowerCase();
+  if(file.type&&(file.type.startsWith("audio/")||file.type==="video/webm"||file.type==="video/mp4"||file.type==="application/ogg")) return {ok:true,mime:file.type,ext};
+  if(AUDIO_EXT[ext]) return {ok:true,mime:AUDIO_EXT[ext],ext};
+  return {ok:false};
+}
+
+// Player de um áudio guardado no bucket privado (link assinado, renovado se expirar)
+function AudioAnexo({path,nome}){
+  const [url,setUrl]=useState(null);
+  const [erro,setErro]=useState("");
+  const [tentativa,setTentativa]=useState(0); // sobe 1 para pedir um link novo (o link vale 1 hora)
+  useEffect(()=>{
+    let vivo=true;
+    db.storage.from(AUDIO_BUCKET).createSignedUrl(path,3600).then(({data,error})=>{
+      if(!vivo) return;
+      if(error||!data?.signedUrl){setErro("Áudio indisponível");return;}
+      setErro("");setUrl(data.signedUrl);
+    });
+    return ()=>{vivo=false;};
+  },[path,tentativa]);
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:4,padding:"8px 10px",marginTop:8,background:"var(--surface)",border:"1px solid var(--border)",borderRadius:9,maxWidth:420}}>
+      <div style={{fontSize:11.5,color:"var(--text2)",display:"flex",gap:6,alignItems:"center",minWidth:0}}>
+        <span>🎧</span><span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={nome}>{nome||"Áudio"}</span>
+      </div>
+      {erro?<div style={{fontSize:12,color:"#dc2626"}}>{erro}{url&&<> <a href={url} target="_blank" rel="noopener noreferrer" download={nome||true} style={{color:"var(--blue)"}}>Baixar o arquivo</a></>}</div>
+        :url?<audio controls preload="metadata" src={url} style={{width:"100%",height:36}}
+              onError={()=>{if(tentativa<1)setTentativa(t=>t+1);else setErro("Este navegador não conseguiu reproduzir o áudio.");}}/>
+        :<div style={{fontSize:12,color:"var(--text3)"}}>Carregando…</div>}
+    </div>
+  );
+}
+
+// Conteúdo de uma anotação: texto (HTML) + players dos áudios anexados
+function NotaConteudo({html,style}){
+  const {texto,audios}=separaAudios(html);
+  return (<>
+    {!textoVazio(texto)&&<div style={style} dangerouslySetInnerHTML={{__html:linkifyHTML(texto)}}/>}
+    {audios.map((a,i)=><AudioAnexo key={a.path+i} path={a.path} nome={a.nome}/>)}
+  </>);
+}
+
+function RichEditor({onSubmit,disabled=false,initialHTML="",submitLabel="Publicar",onCancel=null,permiteVazio=false,rodape=null}) {
   const editorRef = useRef(null);
   const [isEmpty, setIsEmpty] = useState(!initialHTML);
   // Modo edição: carrega o texto atual uma vez, ao montar
@@ -1024,11 +1090,13 @@ function RichEditor({onSubmit,disabled=false,initialHTML="",submitLabel="Publica
     setIsEmpty(t.trim()==="");
   };
 
-  const submit = () => {
-    const html = editorRef.current?.innerHTML||"";
-    if(!html||isEmpty||disabled) return;
-    onSubmit(html);
-    if(!onCancel){editorRef.current.innerHTML="";setIsEmpty(true);}
+  const submit = async () => {
+    if(disabled) return;
+    if(isEmpty&&!permiteVazio) return;
+    const html = isEmpty ? "" : (editorRef.current?.innerHTML||"");
+    const r = await onSubmit(html);
+    if(r===false) return; // envio falhou: mantém o texto para tentar de novo
+    if(!onCancel&&editorRef.current){editorRef.current.innerHTML="";setIsEmpty(true);}
   };
 
   const ToolBtn=({onClick,active=false,children,title=""})=>(
@@ -1110,15 +1178,16 @@ function RichEditor({onSubmit,disabled=false,initialHTML="",submitLabel="Publica
 
       {/* Footer */}
       <div style={{padding:"8px 12px",borderTop:"1px solid var(--border)",display:"flex",
-        justifyContent:"flex-end",alignItems:"center",gap:12,background:"var(--surface2)"}}>
+        justifyContent:"flex-end",alignItems:"center",gap:12,background:"var(--surface2)",flexWrap:"wrap"}}>
+        {rodape&&<div style={{marginRight:"auto"}}>{rodape}</div>}
         <span style={{fontSize:11,color:"var(--text3)"}}>⌘↵ {onCancel?"salvar":"publicar"} · ⌘B negrito · ⌘I itálico</span>
         {onCancel&&<button onClick={onCancel} disabled={disabled}
           style={{...T.btn,background:"none",color:"var(--text2)",border:"1px solid var(--border)",padding:"8px 16px",fontSize:13}}>
           Cancelar
         </button>}
-        <button onClick={submit} disabled={disabled||isEmpty}
+        <button onClick={submit} disabled={disabled||(isEmpty&&!permiteVazio)}
           style={{...T.btn,background:"var(--blue)",color:"#fff",padding:"8px 20px",
-            opacity:disabled||isEmpty?0.5:1,fontSize:13}}>
+            opacity:disabled||(isEmpty&&!permiteVazio)?0.5:1,fontSize:13}}>
           {submitLabel}
         </button>
       </div>
@@ -2867,6 +2936,21 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
   const [hist,setHist]=useState({});            // {updateId: [versões]}
   const [excl,setExcl]=useState(null);          // anotações excluídas deste lead (gestão)
   const [exclAberto,setExclAberto]=useState(false);
+  const [audios,setAudios]=useState([]);       // áudios escolhidos, ainda não publicados: {id,file,mime,ext,previa}
+  const audioInputRef=useRef(null);
+  const toastP=useToast();
+  const escolheAudios=e=>{
+    const arqs=[...(e.target.files||[])];e.target.value="";
+    const novos=[];
+    for(const f of arqs){
+      const t=tipoAudio(f);
+      if(!t.ok){toastP(`"${f.name}" não é um arquivo de áudio.`,"error");continue;}
+      if(f.size>AUDIO_MAX_MB*1048576){toastP(`"${f.name}" passa de ${AUDIO_MAX_MB} MB.`,"error");continue;}
+      novos.push({id:Math.random().toString(36).slice(2),file:f,mime:t.mime,ext:t.ext||"audio",previa:URL.createObjectURL(f)});
+    }
+    if(novos.length) setAudios(p=>[...p,...novos]);
+  };
+  const tiraAudio=id=>setAudios(p=>{const a=p.find(x=>x.id===id);if(a)URL.revokeObjectURL(a.previa);return p.filter(x=>x.id!==id);});
   const nomeDe=id=>allUsers.find(x=>x.id===id)?.nome||"Usuário removido";
   const dataHora=d=>d?new Date(d).toLocaleString("pt-BR"):"";
   const carregaHist=async uid=>{
@@ -2879,6 +2963,8 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
     if(abre) carregaHist(uid);
   };
   const salvaEdicao=async(u,html)=>{
+    const orig=separaAudios(u.content);
+    html=(textoVazio(html)?"":html)+orig.audios.map(marcaAudio).join(""); // áudios não mudam na edição
     if(html===u.content){setEditId(null);return;}
     setSubmitting(true);
     const ok=await onEditUpdate(u.id,html);
@@ -2897,7 +2983,24 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
   const {isMobile}=useBreakpoint();
   const firstCol=board?.columns?.find(c=>c.tipo==="text"||c.tipo==="email"||c.tipo==="phone")||board?.columns?.[0];
   const title=item.values?.[firstCol?.id]||"Sem título";
-  const handleUpdate=async html=>{setSubmitting(true);await onAddUpdate(html);setSubmitting(false);};
+  // Publica a anotação: primeiro envia os áudios ao bucket; se algum falhar, nada é publicado
+  const handleUpdate=async html=>{
+    setSubmitting(true);
+    const marcas=[];
+    for(const a of audios){
+      const path=`${item.id}/${Date.now()}-${Math.random().toString(36).slice(2,10)}.${a.ext}`;
+      const {error}=await db.storage.from(AUDIO_BUCKET).upload(path,a.file,{contentType:a.mime,upsert:false});
+      if(error){
+        toastP(`Não foi possível enviar "${a.file.name}": ${error.message||"erro"}. Nada foi publicado.`,"error");
+        setSubmitting(false);return false;
+      }
+      marcas.push(marcaAudio({path,nome:a.file.name}));
+    }
+    await onAddUpdate((textoVazio(html)?"":html)+marcas.join(""));
+    audios.forEach(a=>URL.revokeObjectURL(a.previa));
+    setAudios([]);
+    setSubmitting(false);
+  };
   const panelW=isMobile?"100vw":"520px";
   const updCount=(item.updates||[]).length;
 
@@ -2944,7 +3047,22 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
         {/* ABA: ANOTAÇÕES */}
         {activeTab==="anotacoes"&&(
           <div>
-            <RichEditor onSubmit={handleUpdate} disabled={submitting}/>
+            <RichEditor onSubmit={handleUpdate} disabled={submitting} permiteVazio={audios.length>0}
+              rodape={<>
+                <input ref={audioInputRef} type="file" accept="audio/*,.ogg,.opus,.m4a,.amr" multiple style={{display:"none"}} onChange={escolheAudios}/>
+                <button type="button" onClick={()=>audioInputRef.current?.click()} disabled={submitting}
+                  style={{...T.btn,background:"none",border:"1px solid var(--border)",color:"var(--text2)",padding:"5px 10px",fontSize:12}}>🎤 Anexar áudio</button>
+              </>}/>
+            {audios.length>0&&<div style={{marginTop:8,display:"flex",flexDirection:"column",gap:6}}>
+              {audios.map(a=>(
+                <div key={a.id} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 10px",border:"1px dashed var(--border)",borderRadius:9,background:"var(--surface2)"}}>
+                  <span style={{fontSize:12,minWidth:0,flex:"0 1 40%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={a.file.name}>🎧 {a.file.name} <span style={{color:"var(--text3)"}}>· {tamanhoArq(a.file.size)}</span></span>
+                  <audio controls preload="metadata" src={a.previa} style={{flex:1,minWidth:0,height:32}}/>
+                  <button type="button" onClick={()=>tiraAudio(a.id)} disabled={submitting} title="Remover" style={{...T.iBtn,color:"#dc2626",fontSize:11}}>✕</button>
+                </div>
+              ))}
+              <div style={{fontSize:11,color:"var(--text3)"}}>{submitting?"Enviando áudio(s)…":"Os áudios são publicados junto com a anotação. Depois de publicados, não podem ser trocados."}</div>
+            </div>}
             <div style={{marginTop:22}}>
               {updCount===0&&(
                 <div style={{textAlign:"center",padding:"32px 0",color:"var(--text3)"}}>
@@ -2976,9 +3094,9 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
                     </div>
                   </div>
                   {editId===u.id
-                    ? <RichEditor initialHTML={u.content} submitLabel="Salvar" disabled={submitting}
+                    ? <RichEditor initialHTML={separaAudios(u.content).texto} submitLabel="Salvar" disabled={submitting} permiteVazio={separaAudios(u.content).audios.length>0}
                         onSubmit={html=>salvaEdicao(u,html)} onCancel={()=>setEditId(null)}/>
-                    : <div style={{fontSize:13,color:"var(--text)",lineHeight:1.75}} dangerouslySetInnerHTML={{__html:linkifyHTML(u.content)}}/>}
+                    : <NotaConteudo html={u.content} style={{fontSize:13,color:"var(--text)",lineHeight:1.75}}/>}
                   {histAberto[u.id]&&(
                     <div style={{marginTop:12,paddingTop:10,borderTop:"1px dashed var(--border)"}}>
                       <div style={{fontSize:11,fontWeight:700,color:"var(--text3)",marginBottom:8}}>Versões anteriores (não podem ser apagadas)</div>
@@ -2989,7 +3107,7 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
                           <div style={{fontSize:11,color:"var(--text3)",marginBottom:5}}>
                             Texto até {dataHora(h.alterado_em)}, alterado por {nomeDe(h.alterado_por)}
                           </div>
-                          <div style={{fontSize:12.5,color:"var(--text2)",lineHeight:1.7}} dangerouslySetInnerHTML={{__html:linkifyHTML(h.conteudo_anterior||"")}}/>
+                          <NotaConteudo html={h.conteudo_anterior||""} style={{fontSize:12.5,color:"var(--text2)",lineHeight:1.7}}/>
                         </div>
                       ))}
                     </div>
@@ -3007,7 +3125,7 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
                       <div style={{fontSize:11,color:"var(--text3)",marginBottom:5}}>
                         Escrita por {nomeDe(h.autor_original)} em {dataHora(h.criada_em)}. Excluída por {nomeDe(h.alterado_por)} em {dataHora(h.alterado_em)}.
                       </div>
-                      <div style={{fontSize:12.5,color:"var(--text2)",lineHeight:1.7}} dangerouslySetInnerHTML={{__html:linkifyHTML(h.conteudo_anterior||"")}}/>
+                      <NotaConteudo html={h.conteudo_anterior||""} style={{fontSize:12.5,color:"var(--text2)",lineHeight:1.7}}/>
                     </div>
                   ))}
                 </div>
