@@ -950,13 +950,42 @@ const AUDIO_EXT={mp3:"audio/mpeg",m4a:"audio/mp4",mp4:"audio/mp4",aac:"audio/aac
 const AUDIO_MARCA_RE=/<span data-audio="([^"]+)" data-nome="([^"]*)"><\/span>/g;
 const escAttr=v=>String(v??"").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
 const unescAttr=v=>String(v??"").replace(/&quot;/g,'"').replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
-// Separa o texto da anotação dos áudios anexados
+// Demais arquivos (documentos, planilhas, apresentações, imagens): bucket "anotacoes-anexos".
+// O tipo enviado é sempre o da extensão (lista fechada, igual à do bucket): nada executável.
+const ANEXO_BUCKET="anotacoes-anexos";
+const ANEXO_EXT={
+  pdf:"application/pdf",
+  doc:"application/msword",docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",docm:"application/vnd.ms-word.document.macroEnabled.12",
+  xls:"application/vnd.ms-excel",xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",xlsm:"application/vnd.ms-excel.sheet.macroEnabled.12",xlsb:"application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+  ppt:"application/vnd.ms-powerpoint",pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation",pptm:"application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+  odt:"application/vnd.oasis.opendocument.text",ods:"application/vnd.oasis.opendocument.spreadsheet",odp:"application/vnd.oasis.opendocument.presentation",
+  csv:"text/csv",txt:"text/plain",
+  png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",webp:"image/webp",heic:"image/heic",
+  zip:"application/zip",rar:"application/vnd.rar","7z":"application/x-7z-compressed",
+};
+const ANEXO_ACCEPT=["audio/*",...Object.keys(AUDIO_EXT),...Object.keys(ANEXO_EXT)].map(e=>e.includes("/")?e:"."+e).join(",");
+const ANEXO_MARCA_RE=/<span data-anexo="([^"]+)" data-nome="([^"]*)" data-tipo="([^"]*)" data-tam="(\d*)"><\/span>/g;
+// Abre no navegador (PDF, imagem, texto); os demais baixam com o nome original
+const anexoAbreNoNavegador=t=>t==="application/pdf"||t.startsWith("image/")&&t!=="image/heic"||t==="text/plain";
+// Classifica um arquivo escolhido: áudio (player) ou anexo comum
+function tipoArquivo(file){
+  const ext=(file.name.split(".").pop()||"").toLowerCase();
+  if(ANEXO_EXT[ext]) return {ok:true,tipo:"arquivo",mime:ANEXO_EXT[ext],ext};
+  const a=tipoAudio(file);
+  if(a.ok) return {ok:true,tipo:"audio",mime:a.mime,ext:a.ext||"audio"};
+  return {ok:false};
+}
+// Separa o texto da anotação dos áudios e arquivos anexados
 function separaAudios(html){
-  const audios=[];
-  const texto=String(html||"").replace(AUDIO_MARCA_RE,(_m,path,nome)=>{audios.push({path:unescAttr(path),nome:unescAttr(nome)});return "";});
-  return {texto,audios};
+  const audios=[],arquivos=[];
+  const texto=String(html||"")
+    .replace(AUDIO_MARCA_RE,(_m,path,nome)=>{audios.push({path:unescAttr(path),nome:unescAttr(nome)});return "";})
+    .replace(ANEXO_MARCA_RE,(_m,path,nome,tipo,tam)=>{arquivos.push({path:unescAttr(path),nome:unescAttr(nome),tipo:unescAttr(tipo),tam:Number(tam)||0});return "";});
+  return {texto,audios,arquivos};
 }
 const marcaAudio=a=>`<span data-audio="${escAttr(a.path)}" data-nome="${escAttr(a.nome)}"></span>`;
+const marcaAnexo=a=>`<span data-anexo="${escAttr(a.path)}" data-nome="${escAttr(a.nome)}" data-tipo="${escAttr(a.tipo)}" data-tam="${Number(a.tam)||0}"></span>`;
+const marcasDe=sep=>sep.audios.map(marcaAudio).join("")+sep.arquivos.map(marcaAnexo).join("");
 const textoVazio=h=>String(h||"").replace(/<[^>]+>/g,"").replace(/&nbsp;|\u200b/g,"").trim()==="";
 const tamanhoArq=b=>b>=1048576?(b/1048576).toFixed(1).replace(".",",")+" MB":Math.max(1,Math.round(b/1024))+" KB";
 function tipoAudio(file){
@@ -993,12 +1022,85 @@ function AudioAnexo({path,nome}){
   );
 }
 
-// Conteúdo de uma anotação: texto (HTML) + players dos áudios anexados
+// Ícone genérico de arquivo: folha com canto dobrado + faixa colorida com a sigla do tipo
+// (padrão de cores comum: planilha verde, texto azul, PDF vermelho, apresentação laranja).
+const ANEXO_CORES=[
+  [["pdf"],"#D93025"],
+  [["doc","docx","docm","odt"],"#2B579A"],
+  [["xls","xlsx","xlsm","xlsb","ods","csv"],"#1D7044"],
+  [["ppt","pptx","pptm","odp"],"#C9471F"],
+  [["png","jpg","jpeg","gif","webp","heic"],"#7C3AED"],
+  [["zip","rar","7z"],"#8A6A2F"],
+  [["txt"],"#64748B"],
+];
+const extDe=nome=>(String(nome||"").includes(".")?String(nome).split(".").pop():"").toLowerCase();
+const corAnexo=ext=>(ANEXO_CORES.find(([l])=>l.includes(ext))||[0,"#64748B"])[1];
+function IconeArquivo({ext,size=34}){
+  const cor=corAnexo(ext);
+  const rot=(ext||"arq").toUpperCase().slice(0,4);
+  return (
+    <svg width={size*0.8} height={size} viewBox="0 0 32 40" style={{flexShrink:0,display:"block"}} aria-hidden="true">
+      <path d="M3 1.5h18.5L30.5 10.5v26a2 2 0 0 1-2 2h-25.5a2 2 0 0 1-2-2v-33a2 2 0 0 1 2-2z" fill="#fff" stroke="#CBD5E1" strokeWidth="1"/>
+      <path d="M21.5 1.5v7a2 2 0 0 0 2 2h7" fill="#E2E8F0" stroke="#CBD5E1" strokeWidth="1"/>
+      <rect x="0" y="22" width="26" height="12" rx="2" fill={cor}/>
+      <text x="13" y="30.6" textAnchor="middle" fontSize={rot.length>3?7:8} fontWeight="700" fill="#fff" fontFamily="system-ui,Segoe UI,Arial,sans-serif" letterSpacing=".2">{rot}</text>
+    </svg>
+  );
+}
+
+// Uma linha de arquivo anexado. O link (temporário) é gerado no clique.
+// Imagens mostram miniatura no lugar do ícone.
+function ArquivoAnexo({path,nome,tipo,tam}){
+  const toast=useToast();
+  const [abrindo,setAbrindo]=useState(false);
+  const [mini,setMini]=useState(null);
+  const ehImagem=tipo.startsWith("image/")&&tipo!=="image/heic";
+  const noNavegador=anexoAbreNoNavegador(tipo);
+  const ext=extDe(nome);
+  const base=ext?String(nome).slice(0,-(ext.length+1)):String(nome||"Arquivo");
+  useEffect(()=>{
+    if(!ehImagem) return;
+    let vivo=true;
+    db.storage.from(ANEXO_BUCKET).createSignedUrl(path,3600).then(({data})=>{if(vivo&&data?.signedUrl)setMini(data.signedUrl);});
+    return ()=>{vivo=false;};
+  },[path,ehImagem]);
+  const abre=async()=>{
+    if(abrindo) return;
+    const janela=noNavegador?window.open("","_blank"):null; // aberta já no clique, para o navegador não bloquear
+    setAbrindo(true);
+    const {data,error}=await db.storage.from(ANEXO_BUCKET).createSignedUrl(path,300,noNavegador?undefined:{download:nome||true});
+    setAbrindo(false);
+    if(error||!data?.signedUrl){janela?.close();toast("Não foi possível abrir o arquivo.","error");return;}
+    if(janela) janela.location.href=data.signedUrl; else window.location.href=data.signedUrl;
+  };
+  return (
+    <div onClick={abre} title={`${noNavegador?"Abrir":"Baixar"} ${nome||""}`}
+      style={{display:"flex",alignItems:"center",gap:10,padding:"7px 10px",cursor:"pointer",borderRadius:7,transition:"background .12s"}}
+      onMouseEnter={e=>e.currentTarget.style.background="var(--surface3)"} onMouseLeave={e=>e.currentTarget.style.background="transparent"}>
+      {mini?<img src={mini} alt="" style={{width:27,height:34,objectFit:"cover",borderRadius:4,border:"1px solid var(--border)",flexShrink:0}}/>
+        :<IconeArquivo ext={ext}/>}
+      <div style={{minWidth:0,flex:1}}>
+        <div style={{display:"flex",fontSize:12.5,fontWeight:600,color:"var(--text)",minWidth:0}}>
+          <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{base}</span>
+          {ext&&<span style={{flexShrink:0}}>.{ext}</span>}
+        </div>
+        <div style={{fontSize:11,color:"var(--text3)"}}>{abrindo?"Abrindo…":[ext.toUpperCase(),tam?tamanhoArq(tam):""].filter(Boolean).join(" · ")}</div>
+      </div>
+      <span style={{fontSize:14,color:"var(--text3)",flexShrink:0,width:20,textAlign:"center"}} aria-hidden="true">{noNavegador?"↗":"⤓"}</span>
+    </div>
+  );
+}
+
+// Conteúdo de uma anotação: texto (HTML) + áudios (player) + arquivos anexados (numa lista só)
 function NotaConteudo({html,style}){
-  const {texto,audios}=separaAudios(html);
+  const {texto,audios,arquivos}=separaAudios(html);
   return (<>
     {!textoVazio(texto)&&<div style={style} dangerouslySetInnerHTML={{__html:linkifyHTML(texto)}}/>}
     {audios.map((a,i)=><AudioAnexo key={a.path+i} path={a.path} nome={a.nome}/>)}
+    {arquivos.length>0&&<div style={{marginTop:8,background:"var(--surface)",border:"1px solid var(--border)",borderRadius:9,padding:3,maxWidth:420}}>
+      {arquivos.length>1&&<div style={{fontSize:10.5,fontWeight:700,color:"var(--text3)",textTransform:"uppercase",letterSpacing:.4,padding:"4px 10px 2px"}}>{arquivos.length} anexos</div>}
+      {arquivos.map((a,i)=><ArquivoAnexo key={a.path+i} path={a.path} nome={a.nome} tipo={a.tipo} tam={a.tam}/>)}
+    </div>}
   </>);
 }
 
@@ -2936,21 +3038,22 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
   const [hist,setHist]=useState({});            // {updateId: [versões]}
   const [excl,setExcl]=useState(null);          // anotações excluídas deste lead (gestão)
   const [exclAberto,setExclAberto]=useState(false);
-  const [audios,setAudios]=useState([]);       // áudios escolhidos, ainda não publicados: {id,file,mime,ext,previa}
+  const [audios,setAudios]=useState([]);       // anexos escolhidos, ainda não publicados: {id,file,tipo:"audio"|"arquivo",mime,ext,previa}
   const audioInputRef=useRef(null);
   const toastP=useToast();
   const escolheAudios=e=>{
     const arqs=[...(e.target.files||[])];e.target.value="";
     const novos=[];
     for(const f of arqs){
-      const t=tipoAudio(f);
-      if(!t.ok){toastP(`"${f.name}" não é um arquivo de áudio.`,"error");continue;}
+      const t=tipoArquivo(f);
+      if(!t.ok){toastP(`"${f.name}": tipo de arquivo não aceito.`,"error");continue;}
       if(f.size>AUDIO_MAX_MB*1048576){toastP(`"${f.name}" passa de ${AUDIO_MAX_MB} MB.`,"error");continue;}
-      novos.push({id:Math.random().toString(36).slice(2),file:f,mime:t.mime,ext:t.ext||"audio",previa:URL.createObjectURL(f)});
+      if(f.size===0){toastP(`"${f.name}" está vazio.`,"error");continue;}
+      novos.push({id:Math.random().toString(36).slice(2),file:f,tipo:t.tipo,mime:t.mime,ext:t.ext,previa:t.tipo==="audio"?URL.createObjectURL(f):null});
     }
     if(novos.length) setAudios(p=>[...p,...novos]);
   };
-  const tiraAudio=id=>setAudios(p=>{const a=p.find(x=>x.id===id);if(a)URL.revokeObjectURL(a.previa);return p.filter(x=>x.id!==id);});
+  const tiraAudio=id=>setAudios(p=>{const a=p.find(x=>x.id===id);if(a?.previa)URL.revokeObjectURL(a.previa);return p.filter(x=>x.id!==id);});
   const nomeDe=id=>allUsers.find(x=>x.id===id)?.nome||"Usuário removido";
   const dataHora=d=>d?new Date(d).toLocaleString("pt-BR"):"";
   const carregaHist=async uid=>{
@@ -2963,8 +3066,7 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
     if(abre) carregaHist(uid);
   };
   const salvaEdicao=async(u,html)=>{
-    const orig=separaAudios(u.content);
-    html=(textoVazio(html)?"":html)+orig.audios.map(marcaAudio).join(""); // áudios não mudam na edição
+    html=(textoVazio(html)?"":html)+marcasDe(separaAudios(u.content)); // anexos não mudam na edição
     if(html===u.content){setEditId(null);return;}
     setSubmitting(true);
     const ok=await onEditUpdate(u.id,html);
@@ -2983,21 +3085,22 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
   const {isMobile}=useBreakpoint();
   const firstCol=board?.columns?.find(c=>c.tipo==="text"||c.tipo==="email"||c.tipo==="phone")||board?.columns?.[0];
   const title=item.values?.[firstCol?.id]||"Sem título";
-  // Publica a anotação: primeiro envia os áudios ao bucket; se algum falhar, nada é publicado
+  // Publica a anotação: primeiro envia os anexos; se algum falhar, nada é publicado
   const handleUpdate=async html=>{
     setSubmitting(true);
-    const marcas=[];
+    const sep={audios:[],arquivos:[]};
     for(const a of audios){
       const path=`${item.id}/${Date.now()}-${Math.random().toString(36).slice(2,10)}.${a.ext}`;
-      const {error}=await db.storage.from(AUDIO_BUCKET).upload(path,a.file,{contentType:a.mime,upsert:false});
+      const {error}=await db.storage.from(a.tipo==="audio"?AUDIO_BUCKET:ANEXO_BUCKET).upload(path,a.file,{contentType:a.mime,upsert:false});
       if(error){
         toastP(`Não foi possível enviar "${a.file.name}": ${error.message||"erro"}. Nada foi publicado.`,"error");
         setSubmitting(false);return false;
       }
-      marcas.push(marcaAudio({path,nome:a.file.name}));
+      if(a.tipo==="audio") sep.audios.push({path,nome:a.file.name});
+      else sep.arquivos.push({path,nome:a.file.name,tipo:a.mime,tam:a.file.size});
     }
-    await onAddUpdate((textoVazio(html)?"":html)+marcas.join(""));
-    audios.forEach(a=>URL.revokeObjectURL(a.previa));
+    await onAddUpdate((textoVazio(html)?"":html)+marcasDe(sep));
+    audios.forEach(a=>{if(a.previa)URL.revokeObjectURL(a.previa);});
     setAudios([]);
     setSubmitting(false);
   };
@@ -3049,19 +3152,20 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
           <div>
             <RichEditor onSubmit={handleUpdate} disabled={submitting} permiteVazio={audios.length>0}
               rodape={<>
-                <input ref={audioInputRef} type="file" accept="audio/*,.ogg,.opus,.m4a,.amr" multiple style={{display:"none"}} onChange={escolheAudios}/>
+                <input ref={audioInputRef} type="file" accept={ANEXO_ACCEPT} multiple style={{display:"none"}} onChange={escolheAudios}/>
                 <button type="button" onClick={()=>audioInputRef.current?.click()} disabled={submitting}
-                  style={{...T.btn,background:"none",border:"1px solid var(--border)",color:"var(--text2)",padding:"5px 10px",fontSize:12}}>🎤 Anexar áudio</button>
+                  style={{...T.btn,background:"none",border:"1px solid var(--border)",color:"var(--text2)",padding:"5px 10px",fontSize:12}}>📎 Anexar arquivo</button>
               </>}/>
             {audios.length>0&&<div style={{marginTop:8,display:"flex",flexDirection:"column",gap:6}}>
               {audios.map(a=>(
                 <div key={a.id} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 10px",border:"1px dashed var(--border)",borderRadius:9,background:"var(--surface2)"}}>
-                  <span style={{fontSize:12,minWidth:0,flex:"0 1 40%",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={a.file.name}>🎧 {a.file.name} <span style={{color:"var(--text3)"}}>· {tamanhoArq(a.file.size)}</span></span>
-                  <audio controls preload="metadata" src={a.previa} style={{flex:1,minWidth:0,height:32}}/>
+                  {a.tipo!=="audio"&&<IconeArquivo ext={a.ext} size={26}/>}
+                  <span style={{fontSize:12,minWidth:0,flex:a.previa?"0 1 40%":1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={a.file.name}>{a.tipo==="audio"?"🎧 ":""}{a.file.name} <span style={{color:"var(--text3)"}}>· {tamanhoArq(a.file.size)}</span></span>
+                  {a.previa&&<audio controls preload="metadata" src={a.previa} style={{flex:1,minWidth:0,height:32}}/>}
                   <button type="button" onClick={()=>tiraAudio(a.id)} disabled={submitting} title="Remover" style={{...T.iBtn,color:"#dc2626",fontSize:11}}>✕</button>
                 </div>
               ))}
-              <div style={{fontSize:11,color:"var(--text3)"}}>{submitting?"Enviando áudio(s)…":"Os áudios são publicados junto com a anotação. Depois de publicados, não podem ser trocados."}</div>
+              <div style={{fontSize:11,color:"var(--text3)"}}>{submitting?"Enviando anexo(s)…":`Os anexos são publicados junto com a anotação (até ${AUDIO_MAX_MB} MB cada). Depois de publicados, não podem ser trocados.`}</div>
             </div>}
             <div style={{marginTop:22}}>
               {updCount===0&&(
@@ -3094,7 +3198,7 @@ function ItemPanel({item,board,allUsers,currentUser,onClose,onUpdateValue,onResp
                     </div>
                   </div>
                   {editId===u.id
-                    ? <RichEditor initialHTML={separaAudios(u.content).texto} submitLabel="Salvar" disabled={submitting} permiteVazio={separaAudios(u.content).audios.length>0}
+                    ? <RichEditor initialHTML={separaAudios(u.content).texto} submitLabel="Salvar" disabled={submitting} permiteVazio={(s=>s.audios.length+s.arquivos.length>0)(separaAudios(u.content))}
                         onSubmit={html=>salvaEdicao(u,html)} onCancel={()=>setEditId(null)}/>
                     : <NotaConteudo html={u.content} style={{fontSize:13,color:"var(--text)",lineHeight:1.75}}/>}
                   {histAberto[u.id]&&(
