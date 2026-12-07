@@ -52,9 +52,24 @@ const sendWhatsApp = async (text) => {
   return { ok: enviados.length > 0, sent: enviados.length, total: ativos.length, enviados };
 };
 
-import * as XLSX_MOD from "https://esm.sh/xlsx-js-style@1.2.0";
-// esm.sh pode expor o pacote como named exports OU sob .default — resolve o objeto que tem .utils
+// Biblioteca do Excel instalada pelo npm (package.json), empacotada junto com o CRM.
+// Antes vinha do esm.sh, que passou a entregar uma versão com um "fs" falso do Node:
+// o XLSX.writeFile tentava gravar em disco e falhava ("fs.writeFileSync is not implemented").
+import * as XLSX_MOD from "xlsx-js-style";
+// O pacote pode chegar como named exports OU sob .default — resolve o objeto que tem .utils
 const XLSX = (XLSX_MOD && XLSX_MOD.utils) ? XLSX_MOD : (XLSX_MOD?.default || XLSX_MOD);
+
+// Gera o arquivo em memória e baixa pelo navegador. Não usa XLSX.writeFile, que
+// escolhe sozinho entre "gravar em disco" e "baixar" e já errou essa escolha.
+function baixarXLSX(wb,nome){
+  const dados=XLSX.write(wb,{bookType:"xlsx",type:"array"});
+  const blob=new Blob([dados],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement("a");
+  a.href=url;a.download=nome;a.style.display="none";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
 
 // ─── SUPABASE ────────────────────────────────────────────────────────────────
 const SUPA_URL = "https://hyhealogmqylciuzdmkz.supabase.co";
@@ -2155,9 +2170,9 @@ function ExportModal({board,allUsers=[],onClose}) {
       wsDetail["!rows"]=[{hpt:30},{hpt:16},{hpt:8},{hpt:22}];
       XLSX.utils.book_append_sheet(wb,wsDetail,board.nome.substring(0,30));
 
-      XLSX.writeFile(wb,board.nome.replace(/\s+/g,"_")+"_"+date+".xlsx");
+      baixarXLSX(wb,board.nome.replace(/\s+/g,"_")+"_"+date+".xlsx");
       toast("Excel exportado com sucesso!");
-    }catch(e){toast("Erro ao exportar Excel","error");console.error(e);}
+    }catch(e){toast("Erro ao exportar Excel: "+(e?.message||e),"error");console.error(e);}
     setBusy(false);
   };
 
