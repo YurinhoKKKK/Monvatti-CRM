@@ -6638,7 +6638,18 @@ function AtividadeSdrPage({onBack,allUsers,perms,somenteLeitura=false}){
     else if(p==="mes"){setIni(`${hoje.slice(0,7)}-01`);setFim(hoje);}
   };
 
+  // Período atual sempre lido de ref: a sincronização automática termina segundos
+  // depois de abrir a página e, sem isso, recarregava o período ANTIGO (closure).
+  const periodoRef=useRef({ini,fim});
+  periodoRef.current={ini,fim};
+  // Cada carga ganha um número; só a mais recente pode gravar na tela. Evita que
+  // uma busca antiga, que termina por último, sobrescreva a do filtro atual.
+  const cargaRef=useRef(0);
+
   const carregar=async()=>{
+    const minha=++cargaRef.current;
+    const atual=()=>minha===cargaRef.current;
+    const {ini,fim}=periodoRef.current;
     setLoading(true);
     try{
       // Datas como texto no fuso local; a coluna é timestamptz, então compara em ISO com offset
@@ -6648,10 +6659,12 @@ function AtividadeSdrPage({onBack,allUsers,perms,somenteLeitura=false}){
         const {data,error}=await db.from("vt_ligacoes")
           .select("linkedid,hora,origem,destino,status,duracao_seg,audio,ramal,direcao,telefone,profile_id,item_id,item_board_id")
           .gte("hora",de).lte("hora",ate).order("hora",{ascending:false}).range(o,o+PAG-1);
+        if(!atual())return;
         if(error){toast("Não foi possível carregar as ligações: "+error.message,"error");break;}
         out.push(...(data||[]));
         if(!data||data.length<PAG)break;
       }
+      if(!atual())return;
       setLigacoes(out);
       // Nomes dos leads casados (Empresa / Nome), em lotes
       const ids=[...new Set(out.map(l=>l.item_id).filter(Boolean))];
@@ -6669,10 +6682,12 @@ function AtividadeSdrPage({onBack,allUsers,perms,somenteLeitura=false}){
       }
       const mapa={};
       Object.entries(nomes).forEach(([id,n])=>{mapa[id]=[n["Empresa"]&&n["Empresa"]!=="Empresa"?n["Empresa"]:n["Razão Social"],n["Nome"]&&n["Nome"]!=="Nome"?n["Nome"]:null].filter(Boolean).join(" · ")||"(lead sem nome)";});
+      if(!atual())return;
       setLeadsNome(mapa);
       const {data:est}=await db.from("vt_sync_estado").select("*").eq("id",1).maybeSingle();
+      if(!atual())return;
       setEstado(est||null);
-    }finally{setLoading(false);}
+    }finally{if(atual())setLoading(false);}
   };
   useEffect(()=>{carregar();},[ini,fim]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -6702,7 +6717,13 @@ function AtividadeSdrPage({onBack,allUsers,perms,somenteLeitura=false}){
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Métricas
-  const uteis=useMemo(()=>ligacoes.filter(l=>l.direcao==="saida"||l.direcao==="entrada"),[ligacoes]);
+  // Rede de segurança: só conta ligação dentro do período escolhido, mesmo que a lista
+  // na memória ainda seja de outra carga. Assim a meta e os números nunca misturam períodos.
+  const uteis=useMemo(()=>ligacoes.filter(l=>{
+    if(l.direcao!=="saida"&&l.direcao!=="entrada") return false;
+    const dia=ymdLocal(new Date(l.hora));
+    return dia>=ini&&dia<=fim;
+  }),[ligacoes,ini,fim]);
   const filtradas=useMemo(()=>uteis.filter(l=>(sdrSel==="todos"||l.profile_id===sdrSel)&&(!soComLead||l.item_id)),[uteis,sdrSel,soComLead]);
   const diasPeriodo=useMemo(()=>{const a=new Date(ini+"T00:00:00"),b=new Date(fim+"T00:00:00");return Math.max(1,Math.round((b-a)/86400000)+1);},[ini,fim]);
   const contaUteis=(de,ate)=>{let n=0;const d=new Date(de+"T00:00:00");const b=new Date(ate+"T00:00:00");while(d<=b){const wd=d.getDay();if(wd!==0&&wd!==6)n++;d.setDate(d.getDate()+1);}return n;};
