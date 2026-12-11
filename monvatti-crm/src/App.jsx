@@ -5957,7 +5957,7 @@ function Sidebar({boards,currentBoardId,currentUser,wsNome,dark,onToggleDark,per
           <span style={{fontSize:17,flexShrink:0}}>🏆</span>
           <span style={{flex:1}}>Metas e Recompensas</span>
         </div>}
-        {!onDashboard&&onMetas&&<div style={{height:1,background:"rgba(255,255,255,.1)",marginBottom:10}}/>}
+        {!onDashboard&&!onAtividade&&onMetas&&<div style={{height:1,background:"rgba(255,255,255,.1)",marginBottom:10}}/>}
         {/* Dashboard link (só aparece para cargos com acesso) */}
         {onDashboard&&<>
           <div onClick={()=>{onDashboard();if(isMobile)onClose();}}
@@ -5969,6 +5969,9 @@ function Sidebar({boards,currentBoardId,currentUser,wsNome,dark,onToggleDark,per
             <span style={{fontSize:17,flexShrink:0}}>📊</span>
             <span style={{flex:1}}>Dashboard</span>
           </div>
+        </>}
+        {/* Atividade SDR: fora do bloco do Dashboard, porque o SDR vê esta página sem ver o Dashboard */}
+        {(onDashboard||onAtividade)&&<>
           {onAtividade&&<div onClick={()=>{onAtividade();if(isMobile)onClose();}}
             style={{display:"flex",alignItems:"center",gap:9,padding:"9px 11px",borderRadius:9,cursor:"pointer",
               color:"rgba(255,255,255,.65)",fontSize:13,marginBottom:10,background:"transparent"}}
@@ -6593,7 +6596,9 @@ const segParaTexto=s=>{s=Math.max(0,Math.round(s||0));const h=Math.floor(s/3600)
 const ymdLocal=d=>{const p=n=>String(n).padStart(2,"0");return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;};
 const fmtFoneBR=d=>{if(!d)return"";const s=String(d);if(s.length===11)return`(${s.slice(0,2)}) ${s.slice(2,7)}-${s.slice(7)}`;if(s.length===10)return`(${s.slice(0,2)}) ${s.slice(2,6)}-${s.slice(6)}`;return s;};
 
-function AtividadeSdrPage({onBack,allUsers,perms}){
+// somenteLeitura: SDR vê a página inteira, mas sem sincronizar à mão nem mudar a meta.
+// A sincronização automática ao abrir continua (a Edge Function aceita a incremental do SDR).
+function AtividadeSdrPage({onBack,allUsers,perms,somenteLeitura=false}){
   const{isMobile,width}=useBreakpoint();
   const toast=useToast();
   const hoje=ymdLocal(new Date());
@@ -6876,7 +6881,7 @@ function AtividadeSdrPage({onBack,allUsers,perms}){
           {estado?.ultima_sync?`PABX sincronizado ${new Date(estado.ultima_sync).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}`:"PABX ainda não sincronizado"}
           {estado?.ultimo_erro&&<span style={{color:"#dc2626"}}> · último erro: {estado.ultimo_erro}</span>}
         </div>
-        <button onClick={()=>sincronizar(false)} disabled={syncing} style={{...T.btn,background:"var(--surface3)",color:"var(--text2)",padding:"7px 12px",fontSize:12,border:"1px solid var(--border)"}}>↻ Sincronizar</button>
+        {!somenteLeitura&&<button onClick={()=>sincronizar(false)} disabled={syncing} style={{...T.btn,background:"var(--surface3)",color:"var(--text2)",padding:"7px 12px",fontSize:12,border:"1px solid var(--border)"}}>↻ Sincronizar</button>}
         {(perms?.all||perms?.viewAll)&&<button onClick={()=>sincronizar(true)} disabled={syncing} title="Baixa de novo todas as ligações do período escolhido" style={{...T.btn,background:"none",color:"var(--text3)",padding:"7px 10px",fontSize:11,border:"1px solid var(--border)"}}>Rebaixar período</button>}
       </div>
 
@@ -6910,7 +6915,7 @@ function AtividadeSdrPage({onBack,allUsers,perms}){
                 <span style={{color:"var(--text3)"}}>{metaDiaria}/dia útil{sdrSel==="todos"&&sdrs.length?` × ${sdrs.length} SDR(s)`:""} × {diasUteis} dia(s) útil(eis)</span>
                 {editMeta
                   ?<span><input value={metaInput} onChange={e=>setMetaInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")salvarMeta();}} style={{...T.inp,width:64,padding:"3px 7px",fontSize:12}} placeholder={String(metaDiaria)}/> <button onClick={salvarMeta} style={{...T.btn,padding:"3px 10px",fontSize:12,background:"var(--blue)",color:"#fff"}}>ok</button></span>
-                  :<a onClick={()=>{setMetaInput(String(metaDiaria));setEditMeta(true);}} style={{cursor:"pointer",color:"var(--blue)"}}>editar meta diária</a>}
+                  :!somenteLeitura&&<a onClick={()=>{setMetaInput(String(metaDiaria));setEditMeta(true);}} style={{cursor:"pointer",color:"var(--blue)"}}>editar meta diária</a>}
               </div>
               {/* Meta individual de cada SDR */}
               {sdrSel==="todos"&&sdrs.length>0&&<div style={{display:"grid",gridTemplateColumns:width>=900?`repeat(${Math.min(sdrs.length,4)},1fr)`:"1fr",gap:12,marginTop:16}}>
@@ -7913,6 +7918,8 @@ function AppContent() {
   // Dashboard: fora do alcance de Closer e SDR (decisão de 11/11). Vale para o
   // link da barra lateral (cheia e recolhida) e para a própria página.
   const canDashboard=!["closer","sdr"].includes(perms.slug);
+  // Atividade SDR: gestão vê e opera; SDR só visualiza (decisão de 11/12). Closer não vê.
+  const canAtividade=canDashboard||perms.slug==="sdr";
 
   // Boards visíveis conforme privacidade
   const visibleBoards=useMemo(()=>{
@@ -8067,7 +8074,7 @@ function AppContent() {
       onProfile={()=>setPage("profile")}
       onAdmin={()=>setPage("admin")}
       onDashboard={canDashboard?()=>setPage("dashboard"):null}
-      onAtividade={canDashboard?()=>setPage("atividade"):null}
+      onAtividade={canAtividade?()=>setPage("atividade"):null}
       onMetas={()=>setPage("metas")}
       onLogout={signOut}
       open={sidebarOpen} onClose={()=>setSidebarOpen(false)}
@@ -8108,6 +8115,8 @@ function AppContent() {
                     transition:"background .15s"}}
                   onMouseEnter={e=>e.currentTarget.style.background="rgba(255,255,255,.12)"}
                   onMouseLeave={e=>e.currentTarget.style.background="transparent"}>📊</div>
+              </>}
+              {canAtividade&&<>
                 <div onClick={()=>setPage("atividade")} title="Atividade SDR"
                   style={{width:36,height:36,display:"flex",alignItems:"center",justifyContent:"center",
                     borderRadius:8,cursor:"pointer",fontSize:18,color:"rgba(255,255,255,.6)",
@@ -8162,8 +8171,8 @@ function AppContent() {
         {page==="metas"&&(
           <MetasPage onBack={()=>setPage("board")} allUsers={allUsers} profile={profile} verTudo={canDashboard}/>
         )}
-        {page==="atividade"&&canDashboard&&(
-          <AtividadeSdrPage onBack={()=>setPage("board")} allUsers={allUsers} perms={perms}/>
+        {page==="atividade"&&canAtividade&&(
+          <AtividadeSdrPage onBack={()=>setPage("board")} allUsers={allUsers} perms={perms} somenteLeitura={!canDashboard}/>
         )}
         {page==="dashboard"&&(canDashboard
           ?<DashboardPage onBack={()=>setPage("board")} wsId={wsId} allUsers={allUsers} perms={perms} profile={profile}/>
